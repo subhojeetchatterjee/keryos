@@ -185,3 +185,65 @@ function evaluatePixel(s) {
     }
     _log.debug("Fetching SWIR PNG %s–%s size=%d", date_from, date_to, size_px)
     return _post_process(payload)
+
+
+# NDVI colour ramp stops (value → RGB 0–1): brown bare soil → yellow sparse → greens.
+NDVI_COLOR_STOPS: list[tuple[float, tuple[float, float, float]]] = [
+    (-0.2, (0.55, 0.36, 0.20)),
+    (0.10, (0.80, 0.62, 0.36)),
+    (0.20, (0.95, 0.85, 0.40)),
+    (0.35, (0.60, 0.80, 0.30)),
+    (0.55, (0.20, 0.62, 0.20)),
+    (0.80, (0.05, 0.40, 0.12)),
+]
+
+
+def process_png_ndvi_color(
+    aoi_geojson: dict,
+    date_from: str,
+    date_to: str,
+    size_px: int = 512,
+    max_cloud_coverage: int | None = 90,
+) -> bytes:
+    """
+    Colour-ramped NDVI PNG for map overlays. Cloud / shadow pixels (SCL 1,3,8,9,10) and
+    pixels outside the AOI are transparent. Over a multi-day range the least-cloudy scene
+    is mosaicked on top.
+    """
+    from agents.tools.image_score import CLOUD_SCL
+
+    vals = ", ".join(str(v) for v, _ in NDVI_COLOR_STOPS)
+    cols = ", ".join(f"[{r}, {g}, {b}]" for _, (r, g, b) in NDVI_COLOR_STOPS)
+    cloud_cond = " || ".join(f"s.SCL === {c}" for c in sorted(CLOUD_SCL))
+    evalscript = f"""
+//VERSION=3
+function setup() {{
+  return {{ input: ["B04", "B08", "SCL", "dataMask"], output: {{ bands: 4 }} }};
+}}
+function evaluatePixel(s) {{
+  if (s.dataMask === 0 || {cloud_cond} || (s.B08 + s.B04) === 0) return [0, 0, 0, 0];
+  let ndvi = (s.B08 - s.B04) / (s.B08 + s.B04);
+  let c = colorBlend(ndvi, [{vals}], [{cols}]);
+  return [c[0], c[1], c[2], 0.85];
+}}
+"""
+    data_filter: dict = {
+        "timeRange": {"from": f"{date_from}T00:00:00Z", "to": f"{date_to}T23:59:59Z"},
+        "mosaickingOrder": "leastCC",
+    }
+    if max_cloud_coverage is not None:
+        data_filter["maxCloudCoverage"] = int(max_cloud_coverage)
+    payload = {
+        "input": {
+            "bounds": {"geometry": extract_geometry(aoi_geojson)},
+            "data": [{"type": "sentinel-2-l2a", "dataFilter": data_filter}],
+        },
+        "output": {
+            "width": int(size_px),
+            "height": int(size_px),
+            "responses": [{"identifier": "default", "format": {"type": "image/png"}}],
+        },
+        "evalscript": evalscript,
+    }
+    _log.debug("Fetching NDVI colour PNG %s–%s size=%d", date_from, date_to, size_px)
+    return _post_process(payload)

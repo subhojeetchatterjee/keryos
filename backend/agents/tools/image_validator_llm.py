@@ -45,6 +45,9 @@ def validate_image_with_vertex_ai(image_b64: str, date: str) -> dict:
     Fails open — always returns a usable dict.
     """
     api_key = os.environ.get("GEMINI_API_KEY", "")
+    if not api_key:
+        _log.info("GEMINI_API_KEY not set; skipping AI validation for %s", date)
+        return _fallback_result()
     # Fallback chain — tries each model in order on 429/503
     override = os.environ.get("GEMINI_VALIDATOR_MODEL_ID")
     models = (
@@ -75,7 +78,9 @@ def validate_image_with_vertex_ai(image_b64: str, date: str) -> dict:
         r = None
         for model in models:
             url = _GEMINI_URL.format(model=model)
-            r = requests.post(url, params={"key": api_key}, json=payload, timeout=60)
+            # Key goes in a header, not the query string: exception messages include the URL,
+            # and those get logged.
+            r = requests.post(url, headers={"x-goog-api-key": api_key}, json=payload, timeout=60)
             if r.status_code not in (429, 503):
                 break
             _log.warning("Gemini validator %d on %s for %s, trying next model", r.status_code, model, date)
@@ -101,6 +106,11 @@ def validate_image_with_vertex_ai(image_b64: str, date: str) -> dict:
     except Exception as exc:
         _log.warning("Gemini validation error for %s: %s", date, exc)
 
+    return _fallback_result()
+
+
+def _fallback_result() -> dict:
+    """Fail-open response: accept the image with neutral confidence."""
     return {
         "is_valid": True,
         "reason": "Validation service unavailable — image accepted by default",

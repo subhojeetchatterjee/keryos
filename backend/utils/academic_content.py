@@ -6,6 +6,9 @@ and references are centralised here.  The rendering layer (ui_components.py,
 pdf_generator.py) consumes these constants — never inlines them.
 """
 
+from agents.tools.image_score import QUALITY_WEIGHTS
+from agents.tools.report_bundle import NDVI_HEALTHY_THRESHOLD, NDVI_MODERATE_THRESHOLD
+
 # ── Project identity ───────────────────────────────────────────────────────────
 
 PROJECT_TITLE = "Keryos: Satellite-Based Prevented-Sowing Claim Verification"
@@ -130,9 +133,22 @@ college-level project with a limited scope.
 
 **Composite statistics:**  A single-date NDVI value may be corrupted by residual
 cloud, atmospheric haze, or thin cirrus.  This system computes a weighted pooled
-composite across all valid satellite passes in the sowing window, weighted by
-pixel count per pass.  This reduces noise from single-scene artefacts and
-provides a more robust field-level estimate.
+composite across the clear satellite passes in the sowing window, weighted by the
+number of *valid* (cloud-masked) pixels in each pass.  A day counts as a pass only
+if at least 30 % of its pixels are cloud-free, so mostly-clouded days neither
+dominate the mean nor inflate the pass count.
+
+**Why the claim verdict uses the emergence window:**  A crop sown on time still
+has low NDVI for several weeks after sowing (bare soil, then seedlings that cover
+little of the ground).  Low NDVI *during* the sowing window therefore cannot show
+that sowing was prevented.  The verdict instead uses the crop's emergence window
+(paddy: 30–75 days, wheat: 30–60 days, cotton: 40–80 days after the sowing window
+closes) and compares it with the same window in up to three previous seasons:
+NDVI above the crop-present threshold contradicts the claim; NDVI below the
+no-crop threshold supports it, unless previous seasons were also bare (the land
+may not normally be cropped then), in which case the result is inconclusive.
+These offsets and thresholds are heuristic defaults, kept in one place
+(`agents/tools/crop_profiles.py`) so they can be calibrated against field data.
 
 **Standard deviation interpretation:**  A low pooled standard deviation (< 0.05)
 indicates a spatially homogeneous field — consistent with either uniformly bare
@@ -199,8 +215,8 @@ User Input
 │  SENTINEL HUB STATISTICS API                     │
 │  • Per-day NDVI (best scene date)                │
 │  • Range NDVI (full sowing window, P1D intervals)│
-│  • Resolution: 20 m/pixel (Sentinel-2 native)   │
-│  • Cloud mask: SCL classes 8,9,10 excluded       │
+│  • Resolution: 20 m/pixel (coarser if > ~48 km) │
+│  • Cloud mask: SCL classes 1,3,8,9,10 excluded   │
 │  • Percentiles: P10, P25, P50, P75, P90          │
 └─────────────────────┬────────────────────────────┘
                       │
@@ -209,8 +225,8 @@ User Input
 │  POOLED COMPOSITE STATISTICS                     │
 │  • Weighted mean NDVI: Σ(mᵢ·nᵢ) / Σnᵢ           │
 │  • Pooled variance: Σ((σᵢ²+mᵢ²)·nᵢ)/Σnᵢ − μ²   │
-│  • Passes: count of valid (non-NaN) intervals    │
-│  • Weight = pixel count per interval             │
+│  • Pass = interval with ≥ 30 % clear pixels      │
+│  • Weight = valid (unmasked) pixels per interval │
 └─────────────────────┬────────────────────────────┘
                       │
                       ▼
@@ -218,7 +234,8 @@ User Input
 │  DETERMINISTIC INTERPRETATION                    │
 │  • NDVI health classification (0.20 / 0.40 gates)│
 │  • Confidence scoring (cloud × passes × AI)      │
-│  • Claim signal + recommendation generation      │
+│  • Emergence-window NDVI + 3-season baseline     │
+│  • Verdict: supported / contradicted / inconcl.  │
 └─────────────────────┬────────────────────────────┘
                       │
                       ▼
@@ -590,18 +607,13 @@ REFERENCES = [
     },
 ]
 
-# ── Scoring weights (mirror image_score.py — kept in sync manually) ────────────
+# ── Scoring weights / thresholds (imported from the pipeline — single source) ──
 
-SCORING_WEIGHTS = {
-    "cloud_clarity": 0.40,
-    "spatial_contrast": 0.25,
-    "brightness": 0.15,
-    "vegetation_proxy": 0.20,
-}
+SCORING_WEIGHTS = dict(QUALITY_WEIGHTS)
 
 NDVI_THRESHOLDS = {
-    "healthy": 0.40,
-    "moderate": 0.20,
+    "healthy": NDVI_HEALTHY_THRESHOLD,
+    "moderate": NDVI_MODERATE_THRESHOLD,
 }
 
 CLOUD_CLASSES_MASKED = {

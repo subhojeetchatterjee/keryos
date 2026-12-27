@@ -58,3 +58,60 @@ PHASE_CATALOG = "🔍 Searching Sentinel-2 catalog for cloud-free scenes…"
 PHASE_IMAGES = "📡 Fetching best satellite imagery (this may take 30–60 s)…"
 PHASE_STATS = "📊 Computing NDVI statistics across all passes…"
 PHASE_DONE = "✅ Report ready!"
+
+# --- Claim verdict / emergence window ---
+VERDICT_HEADING = "Claim Verdict"
+VERDICT_EXPLAINER = (
+    "NDVI is low during the sowing window even for a crop that was sown on time, so the verdict is "
+    "based on the {crop} emergence window ({start} – {end}): {offset_from}–{offset_to} days after the "
+    "sowing window, compared with the same window in previous seasons."
+)
+VERDICT_THRESHOLDS = (
+    "Thresholds ({crop}, heuristic): crop present if NDVI ≥ {hi:.2f}; no crop signal if NDVI < {lo:.2f}."
+)
+VERDICT_DISCLAIMER = (
+    "Satellite evidence supports, but does not replace, field verification before claim adjudication."
+)
+LOW_COVERAGE_NOTE = (
+    "No day in this window was at least 30 % cloud-free; the composite is pooled from partially "
+    "clouded observations and is less reliable."
+)
+TIMESERIES_HEADING = "NDVI Time Series"
+TIMESERIES_CAPTION = (
+    "Daily cloud-masked mean NDVI for each observation with valid pixels, in the sowing and emergence "
+    "windows. The flat lines are the crop's heuristic thresholds and the previous seasons' "
+    "emergence-window mean."
+)
+TIMESERIES_EMPTY = "No cloud-free daily observations to plot."
+
+# --- AOI upload ---
+UPLOAD_LABEL = "…or upload a field boundary"
+UPLOAD_HELP = (
+    "GeoJSON (.geojson / .json) or KML (.kml), up to 5 MB. Every polygon in the file is used "
+    "together as one AOI. For several separate claims, use the Batch tab."
+)
+UPLOAD_OK = "Loaded {n} polygon(s) from {name}."
+UPLOAD_FAILED = "Could not use the uploaded file: {detail}"
+
+# --- Result map ---
+RESULT_MAP_HEADING = "NDVI Map"
+RESULT_MAP_CAPTION = (
+    "{label}. Brown = bare soil, yellow = sparse cover, green = vegetation; clouds and cloud shadows "
+    "are transparent. Toggle layers with the control at the top right."
+)
+OVERLAY_UNAVAILABLE = "The NDVI map overlay could not be fetched for this report."
+
+# --- Batch ---
+BATCH_HEADING = "Batch Claim Verification"
+BATCH_INTRO = (
+    "Upload a GeoJSON or KML file with one polygon per claim (at most {max_claims}). Optional "
+    "feature properties: `claim_id`, `crop_type`, `sowing_start`, `sowing_end` (YYYY-MM-DD). Missing "
+    "values use the sidebar settings. Claims are processed one at a time; expect about a minute each."
+)
+BATCH_UPLOAD_LABEL = "Claims file"
+BATCH_FOUND = "{n} claim(s) found in {name}."
+BATCH_RUN = "Verify all claims"
+BATCH_PROGRESS = "Verifying claim {i} of {n}: {claim_id}"
+BATCH_DONE = "Batch finished: {ok} verified, {failed} failed."
+BATCH_DOWNLOAD = "Download summary CSV"
+BATCH_DETAIL = "{claim_id} — {verdict}"

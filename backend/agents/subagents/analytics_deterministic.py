@@ -6,12 +6,15 @@ from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event
 from google.adk.events.event_actions import EventActions
 
+from agents.tools.claim_verdict import compute_verdict, ndvi_timeseries
+from agents.tools.crop_profiles import get_crop_profile
+from agents.tools.report_bundle import _compute_pooled_stats, _emergence_evidence
 from agents.tools.sentinelhub_stats import ndvi_stats_range
 
 
 class AnalyticsDeterministicAgent(BaseAgent):
     name: str = "AnalyticsDeterministicAgent"
-    description: str = "Deterministically computes metrics (mock), no LLM."
+    description: str = "Deterministically computes NDVI metrics and the claim verdict, no LLM."
 
     async def _run_async_impl(self, context: InvocationContext) -> AsyncGenerator[Event, None]:
         state = context.session.state
@@ -38,15 +41,23 @@ class AnalyticsDeterministicAgent(BaseAgent):
             # REAL calculation instead of mock_compute_timeseries
             stats = ndvi_stats_range(aoi, d_start, d_end)
 
-            # Extract relevant stats for the report agent
-            # Note: Statistics API response is nested
-            stats.get("data", [])
-
-            # Simple aggregation for the narrative agent
+            # Same deterministic evidence as the Streamlit report (pooled stats, emergence
+            # window, baseline, verdict) so the ADK ReportAgent's verdict can be checked.
+            crop = spec.get("crop_type", "paddy")
+            pooled = _compute_pooled_stats(stats)
+            window, _emergence_stats, emergence_pooled, baseline = _emergence_evidence(aoi, d_end, crop)
+            verdict = compute_verdict(emergence_pooled, baseline, get_crop_profile(crop), window)
             metrics = {
                 "source": "Sentinel Hub Statistics API",
-                "stats": stats,
-                "interpretation": "Real-time NDVI statistics computed over the selected AOI and time range.",
+                "sowing_window_pooled_stats": pooled,
+                "emergence_pooled_stats": emergence_pooled,
+                "baseline": baseline,
+                "deterministic_verdict": verdict,
+                "ndvi_timeseries": ndvi_timeseries(stats),
+                "interpretation": (
+                    "Sowing-window NDVI describes field condition only; the deterministic_verdict uses "
+                    "the crop's emergence window compared with previous seasons."
+                ),
             }
 
             metrics_result_json = json.dumps(metrics)

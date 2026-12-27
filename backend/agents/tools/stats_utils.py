@@ -38,3 +38,23 @@ def safe_extract_stats(raw: Any) -> dict[Any, Any] | None:
     except Exception:
         pass
     return None
+
+
+def extract_interval_stats(interval: Any) -> dict[Any, Any] | None:
+    """Stats dict of ONE interval from a Statistics API "data" list (any known output shape)."""
+    if not isinstance(interval, dict):
+        return None
+    try:
+        result = interval["outputs"]["data"]["bands"]["B0"]["stats"]
+        return cast(dict[Any, Any], result)
+    except (KeyError, TypeError):
+        pass
+    try:
+        for _bk, bv in (interval.get("outputs") or {}).items():
+            for _b, sv in (bv.get("bands") or {}).items():
+                stats = sv.get("stats")
+                if stats:
+                    return cast(dict[Any, Any], stats)
+    except Exception:
+        pass
+    return None

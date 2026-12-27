@@ -15,6 +15,21 @@ from PIL import Image
 # 1=saturated/defective  3=cloud shadow  8=cloud (med)  9=cloud (hi)  10=thin cirrus
 CLOUD_SCL = {1, 3, 8, 9, 10}
 
+# ── Scene quality scoring constants (also embedded in report metadata) ────────
+QUALITY_WEIGHTS: dict[str, float] = {
+    "cloud_clarity": 0.40,
+    "spatial_contrast": 0.25,
+    "brightness": 0.15,
+    "vegetation_proxy": 0.20,
+}
+HARD_REJECT_THRESHOLDS: dict[str, float] = {
+    "min_brightness": 10.0,
+    "max_cloud_hard_reject": 0.85,
+    "max_dark_fraction": 0.70,
+    "max_saturation_fraction": 0.75,
+    "min_valid_fraction": 0.10,
+}
+
 
 def cloud_fraction_from_scl_png(png_bytes: bytes) -> float:
     """
@@ -182,15 +197,16 @@ def score_scene_quality(cloud_fraction: float, image_quality: dict) -> dict:
 
     # ── Hard rejection ────────────────────────────────────────────────────────
     rejection_reason: str | None = None
-    if valid < 0.10:
+    th = HARD_REJECT_THRESHOLDS
+    if valid < th["min_valid_fraction"]:
         rejection_reason = f"Insufficient data ({valid:.0%} valid pixels)"
-    elif mb < 10.0:
+    elif mb < th["min_brightness"]:
         rejection_reason = f"Image too dark (brightness {mb:.1f})"
-    elif dk > 0.70:
+    elif dk > th["max_dark_fraction"]:
         rejection_reason = f"Excessive no-data pixels ({dk:.0%} dark)"
-    elif sat > 0.75:
+    elif sat > th["max_saturation_fraction"]:
         rejection_reason = f"Image overexposed/cloud-blown ({sat:.0%} saturated)"
-    elif cf > 0.85:
+    elif cf > th["max_cloud_hard_reject"]:
         rejection_reason = f"Excessive cloud cover ({cf:.0%})"
 
     if rejection_reason:
@@ -227,8 +243,12 @@ def score_scene_quality(cloud_fraction: float, image_quality: dict) -> dict:
     # Vegetation: scale up (healthy agricultural scene often has veg_frac ~ 0.3-0.7)
     vegetation_score = min(1.0, veg * 1.5)
 
+    w = QUALITY_WEIGHTS
     composite = (
-        cloud_clarity * 0.40 + brightness_score * 0.15 + contrast_score * 0.25 + vegetation_score * 0.20
+        cloud_clarity * w["cloud_clarity"]
+        + brightness_score * w["brightness"]
+        + contrast_score * w["spatial_contrast"]
+        + vegetation_score * w["vegetation_proxy"]
     )
     composite = round(min(1.0, max(0.0, composite)), 4)
 

@@ -1,11 +1,10 @@
 from google.adk.agents import LlmAgent
-from google.adk.models.lite_llm import LiteLlm
 
-VERIFY_MODEL = "vertex_ai/claude-3-haiku@20240307"
+from agents.subagents.claude_models import DEFAULT_VERIFIER_MODEL, claude_llm
 
 verifier_agent = LlmAgent(
     name="VerifierAgent",
-    model=LiteLlm(model=VERIFY_MODEL),
+    model=claude_llm("ADK_VERIFIER_MODEL", DEFAULT_VERIFIER_MODEL),
     description="Audits the evidence pack for hallucinated claims, internal inconsistencies, and missing disclaimers.",
     instruction="""\
 You are Keryos VerifierAgent (auditor). You perform a strict grounding audit on the

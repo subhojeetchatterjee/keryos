@@ -3,6 +3,7 @@
 backend/bin/
 backend/lib/
 backend/include/
+backend/etc/
 backend/share/
 backend/pyvenv.cfg
 backend/.env

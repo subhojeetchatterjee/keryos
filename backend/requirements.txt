@@ -1,17 +1,14 @@
-google-adk
-fastapi
-uvicorn[standard]
-pydantic
-python-dateutil
-greenlet
-aiosqlite
-litellm
+# Streamlit app + verification pipeline.
+# The Google ADK pipeline (agents/agent.py) also needs: pip install -r requirements-adk.txt
 sentinelhub
 requests
 numpy==1.24.0
 Pillow==10.2.0
-google-genai
+# pyarrow is pulled in by streamlit; newer releases refuse numpy 1.x at import time.
+pyarrow==22.0.0
 python-dotenv
+python-dateutil
+pydantic
 imageio
 streamlit==1.31.0
 streamlit-folium==0.18.0

@@ -1,0 +1,9 @@
+# Optional: Google ADK agent pipeline (adk run agents/agent.py). Not needed by the Streamlit app.
+-r requirements.txt
+# Pinned: with numpy==1.24.0 the resolver otherwise backtracks for a long time. Tested together.
+google-adk==1.1.1
+litellm==1.83.0
+fastapi
+uvicorn[standard]
+greenlet
+aiosqlite

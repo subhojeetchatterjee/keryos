@@ -3,9 +3,13 @@ import hashlib
 import io
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, cast
 
+from reportlab.graphics.charts.legends import Legend
+from reportlab.graphics.charts.lineplots import LinePlot
+from reportlab.graphics.shapes import Drawing, String
+from reportlab.graphics.widgets.markers import makeMarker
 from reportlab.lib import colors
 from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4, letter
@@ -363,10 +367,29 @@ def _callout_box(
     return tbl
 
 
-def _health_callout(ndvi_interp: dict, st: dict) -> Table | None:
+# Verdict code → the colour/wording class used by the PDF verdict banners.
+_VERDICT_TO_CLASS = {
+    "CLAIM_CONTRADICTED": "healthy",
+    "INCONCLUSIVE": "moderate",
+    "CLAIM_SUPPORTED": "stressed",
+}
+
+
+def _claim_class(report: dict) -> str:
+    """
+    Banner class for the claim outcome: from the emergence-window verdict when present,
+    otherwise (older reports) from the sowing-window NDVI health class.
+    """
+    verdict = report.get("verdict") or {}
+    if verdict.get("code") in _VERDICT_TO_CLASS:
+        return _VERDICT_TO_CLASS[verdict["code"]]
+    return str((report.get("ndvi_interpretation") or {}).get("health_class", "moderate"))
+
+
+def _health_callout(ndvi_interp: dict, st: dict, claim_class: str | None = None) -> Table | None:
     if not ndvi_interp:
         return None
-    health_class = ndvi_interp.get("health_class", "moderate")
+    health_class = claim_class or ndvi_interp.get("health_class", "moderate")
     color_map = {
         "healthy": (_GREEN_L, _GREEN, "VEGETATION DETECTED — CLAIM NOT SUPPORTED"),
         "moderate": (_AMBER_L, _AMBER, "INCONCLUSIVE — FIELD VERIFICATION REQUIRED"),
@@ -381,6 +404,88 @@ def _health_callout(ndvi_interp: dict, st: dict) -> Table | None:
         accent,
         st,
     )
+
+
+def ndvi_timeseries_drawing(report: dict, width: float, height: float = 170) -> Drawing | None:
+    """
+    Line chart of daily NDVI (sowing + emergence windows) with the crop thresholds and the
+    previous-seasons mean as flat reference lines. Returns None when there is nothing to plot.
+    """
+    ts = report.get("ndvi_timeseries") or {}
+    series_src = [("Sowing window", ts.get("sowing") or []), ("Emergence window", ts.get("emergence") or [])]
+    all_days = sorted({r["date"] for _, rows in series_src for r in rows})
+    if not all_days:
+        return None
+
+    day0 = datetime.fromisoformat(all_days[0])
+
+    def _x(day: str) -> float:
+        return float((datetime.fromisoformat(day) - day0).days)
+
+    x_max = max(_x(all_days[-1]), 1.0)
+    data: list[list[tuple[float, float]]] = []
+    names: list[str] = []
+    line_colors: list[Any] = []
+    for (name, rows), color in zip(series_src, (HexColor("#2563eb"), _TEAL_BRIGHT), strict=True):
+        pts = [(_x(r["date"]), float(r["mean"])) for r in rows]
+        if pts:
+            data.append(pts)
+            names.append(name)
+            line_colors.append(color)
+
+    profile = report.get("crop_profile") or {}
+    baseline = report.get("baseline") or {}
+    refs = [
+        ("Crop-present threshold", profile.get("emerged_ndvi"), _GREEN),
+        ("No-crop threshold", profile.get("not_emerged_ndvi"), _RED),
+        ("Previous-seasons mean", baseline.get("mean"), _AMBER),
+    ]
+    n_points_series = len(data)
+    for name, val, color in refs:
+        if val is not None:
+            data.append([(0.0, float(val)), (x_max, float(val))])
+            names.append(name)
+            line_colors.append(color)
+
+    d = Drawing(width, height)
+    lp = LinePlot()
+    lp.x, lp.y = 36, 38
+    lp.width, lp.height = width - 50, height - 62
+    lp.data = data
+    lp.xValueAxis.valueMin = 0
+    lp.xValueAxis.valueMax = x_max
+    lp.xValueAxis.valueSteps = [x_max * i / 4 for i in range(5)]
+    lp.xValueAxis.labelTextFormat = lambda v: (day0 + timedelta(days=round(v))).strftime("%d %b %y")
+    lp.xValueAxis.labels.fontSize = 6.5
+    lp.xValueAxis.labels.fontName = "Helvetica"
+    lp.yValueAxis.labels.fontName = "Helvetica"
+    lp.yValueAxis.valueMin = -0.1
+    lp.yValueAxis.valueMax = 1.0
+    lp.yValueAxis.valueStep = 0.2
+    lp.yValueAxis.labels.fontSize = 6.5
+    lp.yValueAxis.labelTextFormat = "%.1f"
+    for i, color in enumerate(line_colors):
+        lp.lines[i].strokeColor = color
+        if i < n_points_series:
+            lp.lines[i].strokeWidth = 1.4
+            lp.lines[i].symbol = makeMarker("FilledCircle", size=3, fillColor=color, strokeColor=color)
+        else:
+            lp.lines[i].strokeWidth = 0.8
+            lp.lines[i].strokeDashArray = [3, 2]
+    d.add(lp)
+
+    legend = Legend()
+    legend.x, legend.y = 36, 12
+    legend.alignment = "right"
+    legend.columnMaximum = 1
+    legend.fontSize = 6.5
+    legend.fontName = "Helvetica"
+    legend.dx, legend.dy = 8, 6
+    legend.deltax = 80
+    legend.colorNamePairs = list(zip(line_colors, names, strict=True))
+    d.add(legend)
+    d.add(String(0, height - 10, "NDVI", fontName="Helvetica", fontSize=7, fillColor=_MUTED))
+    return d
 
 
 # ── Enterprise design helpers ─────────────────────────────────────────────────
@@ -751,6 +856,66 @@ def _ai_section_blocks(ai_assessment: dict, ai_narrative: str, st: dict) -> list
     return items
 
 
+def _emergence_section(report: dict, st: dict) -> list:
+    """Full-report section 05: verdict reasons, emergence/baseline table, NDVI time-series chart."""
+    verdict = report.get("verdict")
+    if not verdict:
+        return []
+    profile = report.get("crop_profile") or {}
+    baseline = report.get("baseline") or {}
+    out: list = _section_header_v2("05", "EMERGENCE WINDOW & CLAIM VERDICT", st)
+    out.append(
+        Paragraph(
+            "NDVI is low during the sowing window even for a crop sown on time, so the claim verdict "
+            f"uses the {profile.get('label', 'crop').lower()} emergence window "
+            f"({profile.get('emergence_start_days', '?')}–{profile.get('emergence_end_days', '?')} days after "
+            "the sowing window) and compares it with the same window in previous seasons. Thresholds are "
+            "heuristic defaults.",
+            st["body"],
+        )
+    )
+    out.append(Spacer(1, 4))
+
+    def _f(v: Any) -> str:
+        return f"{float(v):.3f}" if v is not None else "N/A"
+
+    window = verdict.get("emergence_window")
+    rows = [
+        ["Metric", "Value", "Notes"],
+        ["Verdict", verdict.get("label", "N/A"), f"Evidence strength: {verdict.get('strength', 'n/a')}"],
+        ["Emergence window", f"{window[0]} – {window[1]}" if window else "Not started", ""],
+        [
+            "Emergence composite NDVI",
+            _f(verdict.get("emergence_mean")),
+            f"{verdict.get('emergence_passes', 0)} clear passes",
+        ],
+        [
+            "Previous-seasons NDVI",
+            _f(baseline.get("mean")),
+            ", ".join(str(y) for y in baseline.get("years", [])) or "No usable baseline",
+        ],
+        [
+            "Anomaly (z-score)",
+            _f(baseline.get("anomaly")),
+            f"z = {baseline['z_score']:+.2f}" if baseline.get("z_score") is not None else "—",
+        ],
+        [
+            "Thresholds",
+            f"≥ {profile.get('emerged_ndvi', 0):.2f} / < {profile.get('not_emerged_ndvi', 0):.2f}",
+            "Crop present / no crop signal",
+        ],
+    ]
+    out.append(Table(rows, colWidths=[2.0 * inch, 1.5 * inch, None], style=_tbl_style(header_bg=_NAVY)))
+    out.append(Spacer(1, 6))
+    for reason in verdict.get("reasons", []):
+        out.append(Paragraph(f"• {reason}", st["body"]))
+    chart = ndvi_timeseries_drawing(report, _CW)
+    if chart is not None:
+        out.append(Spacer(1, 6))
+        out.append(chart)
+    return out
+
+
 def _draw_cover_page(report: dict, ref_id: str, gen_display: str):
     """
     Return an onFirstPage canvas callback that paints the full cover.
@@ -802,7 +967,7 @@ def _draw_cover_page(report: dict, ref_id: str, gen_display: str):
         canvas.line(0.75 * inch, ty - 1.08 * inch, w - 0.75 * inch, ty - 1.08 * inch)
 
         # ── Verdict badge ─────────────────────────────────────────────────────
-        health_class = ndvi_interp.get("health_class", "moderate")
+        health_class = _claim_class(report)
         verdict_map = {
             "healthy": ("VEGETATION DETECTED", "CLAIM NOT SUPPORTED BY EVIDENCE", _GREEN_D, _GREEN_L),
             "moderate": ("BORDERLINE SIGNAL", "FIELD VERIFICATION REQUIRED", _AMBER_D, _AMBER_L),
@@ -1026,7 +1191,7 @@ def generate_verification_pdf(report: dict, polygon_coords: dict | None) -> byte
 
     # Verdict summary (compact — full verdict is on the cover)
     if ndvi_interp:
-        story.append(_health_callout(ndvi_interp, st))
+        story.append(_health_callout(ndvi_interp, st, _claim_class(report)))
         story.append(Spacer(1, 6))
 
     # ── Section 01: Field & Claim Details ─────────────────────────────────────
@@ -1167,7 +1332,8 @@ def generate_verification_pdf(report: dict, polygon_coords: dict | None) -> byte
         Paragraph(
             f"Cloud-robust weighted composite across all valid daily intervals "
             f"({report.get('date_from')} – {report.get('date_to')}). "
-            "SCL cloud classes 8, 9, 10 excluded from statistics.",
+            "SCL cloud classes 1, 3, 8, 9, 10 excluded from statistics; a pass is a day with "
+            "at least 30 % cloud-free pixels.",
             st["body"],
         )
     )
@@ -1191,14 +1357,17 @@ def generate_verification_pdf(report: dict, polygon_coords: dict | None) -> byte
     else:
         story.append(Paragraph("Composite statistics not available.", st["note"]))
 
-    # ── Section 05: AI-Assisted Assessment ────────────────────────────────────
+    # ── Section 05: Emergence Window & Claim Verdict ──────────────────────────
+    story.extend(_emergence_section(report, st))
+
+    # ── Section 06: AI-Assisted Assessment ────────────────────────────────────
     if report.get("ai_narrative") or ai_assess:
-        story.extend(_section_header_v2("05", "AI-ASSISTED ASSESSMENT", st))
+        story.extend(_section_header_v2("06", "AI-ASSISTED ASSESSMENT", st))
         story.extend(_ai_section_blocks(ai_assess, report.get("ai_narrative", ""), st))
         story.append(Spacer(1, 4))
 
     # ── Section 06: Confidence Assessment ────────────────────────────────────
-    story.extend(_section_header_v2("06", "CONFIDENCE ASSESSMENT", st))
+    story.extend(_section_header_v2("07", "CONFIDENCE ASSESSMENT", st))
     conf_color = {"High": _GREEN, "Medium": _AMBER, "Low": _RED}.get(conf_label, _MUTED)
     story.append(
         Paragraph(
@@ -1246,7 +1415,7 @@ def generate_verification_pdf(report: dict, polygon_coords: dict | None) -> byte
     )
 
     # ── Section 07: Technical Evidence ────────────────────────────────────────
-    story.extend(_section_header_v2("07", "TECHNICAL EVIDENCE SUMMARY", st))
+    story.extend(_section_header_v2("08", "TECHNICAL EVIDENCE SUMMARY", st))
     tech_rows = [
         ["Parameter", "Value"],
         ("Data Source", tech.get("data_source", "Copernicus Sentinel-2 L2A")),
@@ -1270,7 +1439,7 @@ def generate_verification_pdf(report: dict, polygon_coords: dict | None) -> byte
     story.append(Spacer(1, 4))
 
     # ── Section 08: Limitations ────────────────────────────────────────────────
-    story.extend(_section_header_v2("08", "LIMITATIONS & CAVEATS", st))
+    story.extend(_section_header_v2("09", "LIMITATIONS & CAVEATS", st))
     for lim in [
         "Satellite NDVI is an indicator of vegetation cover — not direct proof of sowing status.",
         "Cloud masking may exclude valid observations; composite covers only cloud-free epochs.",
@@ -1350,14 +1519,14 @@ def generate_summary_pdf(report: dict) -> bytes:
     story.append(Spacer(1, 8))
 
     # ── Verdict banner (full-width, color-coded) ──────────────────────────────
-    if ndvi_interp:
-        health_class = ndvi_interp.get("health_class", "moderate")
+    if ndvi_interp or report.get("verdict"):
+        health_class = _claim_class(report)
         verdict_map = {
             "healthy": (
                 _GREEN_L,
                 _GREEN_D,
                 "CLAIM NOT SUPPORTED",
-                "Vegetation detected within sowing window",
+                "Vegetation detected after the sowing window",
             ),
             "moderate": (_AMBER_L, _AMBER_D, "INCONCLUSIVE — FIELD VERIFICATION", "Borderline NDVI signal"),
             "stressed": (
@@ -1460,6 +1629,12 @@ def generate_summary_pdf(report: dict) -> bytes:
         ["AOI Area", area_str],
         ["Composite Mean NDVI", f"{pooled['mean']:.3f}" if pooled.get("mean") is not None else "N/A"],
         ["Vegetation Class", ndvi_interp.get("health_label", "N/A")],
+        [
+            "Emergence NDVI",
+            f"{(report.get('verdict') or {}).get('emergence_mean'):.3f}"
+            if (report.get("verdict") or {}).get("emergence_mean") is not None
+            else "N/A",
+        ],
         ["Valid Pixels", f"{pooled['totalPixels']:,}" if pooled.get("totalPixels") else "N/A"],
     ]
     facts_tbl = Table(facts, colWidths=[1.6 * inch, 2.3 * inch], style=_tbl_style(header_bg=_NAVY))

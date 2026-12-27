@@ -1,7 +1,6 @@
 import json
 import logging
 import os
-import time
 from datetime import datetime, timedelta
 
 import requests
@@ -13,35 +12,22 @@ from sentinelhub import (
     SHConfig,
 )
 
-from agents.tools.geojson_utils import extract_geometry
+from agents.tools.geojson_utils import bounds_latlon, extract_geometry
+from agents.tools.retry import with_retry
 
 _log = logging.getLogger(__name__)
 
 
 def sh_request_with_retry(method: str, url: str, max_retries: int = 3, **kwargs):
-    """Wrapper for all Sentinel Hub API calls with timeout + retry."""
+    """Sentinel Hub request with timeout + retry (delegates to the shared with_retry())."""
     kwargs.setdefault("timeout", 60)
-    for attempt in range(max_retries):
-        try:
-            resp = requests.request(method, url, **kwargs)
-            resp.raise_for_status()
-            return resp
-        except requests.exceptions.Timeout:
-            if attempt < max_retries - 1:
-                wait = 2**attempt
-                _log.warning(
-                    "SH API timeout (attempt %d/%d), retrying in %ds…", attempt + 1, max_retries, wait
-                )
-                time.sleep(wait)
-            else:
-                raise
-        except requests.exceptions.HTTPError as e:
-            if e.response.status_code in (429, 503) and attempt < max_retries - 1:
-                wait = 2 ** (attempt + 1)
-                _log.warning("SH API rate limit/503 (attempt %d), retrying in %ds…", attempt + 1, wait)
-                time.sleep(wait)
-            else:
-                raise
+
+    def _do() -> requests.Response:
+        resp = requests.request(method, url, **kwargs)
+        resp.raise_for_status()
+        return resp
+
+    return with_retry(_do, max_retries=max_retries)
 
 
 def _config_cdse() -> SHConfig:
@@ -57,10 +43,8 @@ def _config_cdse() -> SHConfig:
 
 def _bbox_from_geojson(aoi_geojson: dict) -> BBox:
     geom = extract_geometry(aoi_geojson)
-    coords = geom["coordinates"][0]
-    lons = [pt[0] for pt in coords]
-    lats = [pt[1] for pt in coords]
-    return BBox(bbox=[min(lons), min(lats), max(lons), max(lats)], crs=CRS.WGS84)
+    (south, west), (north, east) = bounds_latlon(geom)
+    return BBox(bbox=(west, south, east, north), crs=CRS.WGS84)
 
 
 def _parse_dt_to_date(dt_str: str) -> str:

@@ -1,9 +1,12 @@
+import json
 from collections.abc import AsyncGenerator
 
 from google.adk.agents import BaseAgent
 from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event
 from google.adk.events.event_actions import EventActions
+
+from agents.tools.intake_spec import build_analysis_spec
 
 
 def _get_user_text(ctx: InvocationContext) -> str:
@@ -21,30 +24,8 @@ class IntakeDeterministicAgent(BaseAgent):
     description: str = "Deterministically builds analysis_spec JSON without calling an LLM."
 
     async def _run_async_impl(self, context: InvocationContext) -> AsyncGenerator[Event, None]:
-        _get_user_text(context)
-
-        # Default AOI and values (formerly in eo_mock)
-        default_aoi = {
-            "type": "Polygon",
-            "coordinates": [[[88.20, 22.85], [88.45, 22.85], [88.45, 23.05], [88.20, 23.05], [88.20, 22.85]]],
-        }
-
-        # For MVP, we use these defaults if user input is empty or generic
-        analysis_spec = {
-            "objective": "claim",
-            "hazard_type": "drought_stress",
-            "aoi_geojson": default_aoi,
-            "date_start": "2023-07-01",
-            "date_end": "2023-09-01",
-            "crop_type": "paddy",
-            "region_label": "Hooghly (sample AOI)",
-            "requested_outputs": ["ndvi_timeseries", "ndwi_timeseries", "anomaly_score", "evidence_pack"],
-            "needs_clarification": False,
-            "questions": [],
-        }
-
-        import json
-
+        # Parse the user's message (JSON spec or GeoJSON); fall back to the sample AOI.
+        analysis_spec = build_analysis_spec(_get_user_text(context))
         yield Event(
             author=self.name,
             actions=EventActions(state_delta={"analysis_spec": json.dumps(analysis_spec)}),

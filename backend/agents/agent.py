@@ -9,7 +9,7 @@ try:
 
     root_agent = SequentialAgent(
         name="KeryosTrustPipeline",
-        description="Deterministic EO pipeline + Vertex AI writer + Vertex AI verifier.",
+        description="Deterministic EO pipeline + Claude writer + Claude verifier (Anthropic API).",
         sub_agents=[
             intake_agent,
             geodata_agent,

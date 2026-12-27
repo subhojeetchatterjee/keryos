@@ -54,6 +54,7 @@ def _build_evidence_block(
     date_to: str,
     acquisition_dates: list[str] | None,
     ai_validated: bool | None,
+    verdict: dict | None = None,
 ) -> str:
     """Build the deterministic evidence block injected verbatim into the AI prompt."""
     pct = ndvi_stats.get("percentiles") or {}
@@ -78,7 +79,9 @@ def _build_evidence_block(
     except (TypeError, ValueError):
         total_pixels = "N/A"
 
-    return f"""\
+    return (
+        _verdict_section(verdict)
+        + f"""\
 SATELLITE EVIDENCE PACK
 ========================
 Analysis Context
@@ -124,13 +127,32 @@ Pre-Computed Confidence  (do not recalculate or contradict)
   Temporal coverage:    {conf.get("temporal_coverage", 0):.0%}   (35% weight, {conf.get("passes", 0)} passes)
   AI validation:        10% weight\
 """
+    )
+
+
+def _verdict_section(verdict: dict | None) -> str:
+    """Pre-computed deterministic verdict, placed first in the evidence pack (empty if absent)."""
+    if not verdict:
+        return ""
+    reasons = "\n".join(f"  - {r}" for r in verdict.get("reasons", []))
+    return (
+        "PRE-COMPUTED CLAIM VERDICT  (deterministic — explain it, do not contradict it)\n"
+        f"  Verdict:  {verdict.get('code', 'N/A')}  (strength: {verdict.get('strength', 'n/a')})\n"
+        f"  Emergence-window composite NDVI: {_fmt(verdict.get('emergence_mean'))}"
+        f"  ({verdict.get('emergence_passes', 0)} clear passes)\n"
+        f"  Historical baseline NDVI:        {_fmt(verdict.get('baseline_mean'))}"
+        f"  (z-score: {verdict.get('z_score') if verdict.get('z_score') is not None else 'N/A'})\n"
+        f"  Reasons:\n{reasons}\n\n"
+        "NOTE: the claim-period composite below describes field condition DURING the sowing window, "
+        "when even a sown crop has low NDVI. The verdict above is based on the emergence window.\n\n"
+    )
 
 
 _OUTPUT_SCHEMA = """\
 {
   "executive_summary": "2-3 sentence plain-language summary for a non-technical reader. Must cite the composite mean NDVI value by number.",
   "technical_analysis": "3-4 sentences of NDVI-referenced technical analysis. Must quote specific numeric values. Must explain what the standard deviation indicates about field homogeneity.",
-  "insurance_interpretation": "2-3 sentences in claim-adjudication language. Explicitly state whether satellite evidence SUPPORTS, CONTRADICTS, or is INCONCLUSIVE for the prevented-sowing claim. Must reference the confidence level.",
+  "insurance_interpretation": "2-3 sentences in claim-adjudication language. Explicitly state whether satellite evidence SUPPORTS, CONTRADICTS, or is INCONCLUSIVE for the prevented-sowing claim; if a pre-computed verdict is given, this MUST match it. Must reference the confidence level.",
   "confidence_explanation": "1-2 sentences explaining why the confidence is the stated level. Must reference cloud score and satellite pass count by number.",
   "caveats": ["array of specific data-grounded limitations — each caveat must reference an actual value from the evidence pack"],
   "grounding_flags": ["array naming every metric you cited, e.g. 'composite_mean_ndvi', 'cloud_score', 'pass_count', 'pooled_std_dev'"]
@@ -162,6 +184,7 @@ def _deterministic_fallback(
     ndvi_interpretation: dict | None,
     confidence: dict | None,
     crop_type: str,
+    verdict: dict | None = None,
 ) -> dict:
     """
     Produces a fully deterministic assessment from computed metrics when AI is
@@ -191,6 +214,15 @@ def _deterministic_fallback(
         caveats.append(f"Best scene cloud score of {cloud_str} may reduce spatial coverage of valid pixels.")
     if mean_val is None:
         caveats.append("Composite NDVI statistics unavailable for this date range.")
+    if verdict and verdict.get("code") == "INCONCLUSIVE":
+        caveats.extend(verdict.get("reasons", [])[-1:])
+    verdict_str = (
+        f"Deterministic verdict: {verdict.get('label', '')} ({verdict.get('strength', 'n/a')}). "
+        + " ".join(verdict.get("reasons", [])[:1])
+        + " "
+        if verdict
+        else ""
+    )
 
     return {
         "executive_summary": (
@@ -207,7 +239,7 @@ def _deterministic_fallback(
             f"< 0.20 stressed/bare. Composite {mean_str} → {health_label}."
         ),
         "insurance_interpretation": (
-            f"{claim_signal} {recommendation} "
+            f"{verdict_str}{claim_signal}. {recommendation} "
             f"Overall evidence confidence: {conf_label} "
             f"(cloud clarity: {conf.get('cloud_clarity', 0):.0%}, "
             f"temporal coverage: {conf.get('temporal_coverage', 0):.0%})."
@@ -240,6 +272,7 @@ def generate_claim_narrative(
     acquisition_dates: list[str] | None = None,
     cloud_cover: float | None = None,
     ai_validated: bool | None = None,
+    verdict: dict | None = None,
 ) -> dict:
     """
     Generate a grounded, evidence-based AI assessment for a prevented-sowing claim.
@@ -269,6 +302,7 @@ def generate_claim_narrative(
         date_to=date_to,
         acquisition_dates=acquisition_dates,
         ai_validated=ai_validated,
+        verdict=verdict,
     )
 
     all_images = [image_b64] if image_b64 else []
@@ -320,10 +354,14 @@ def generate_claim_narrative(
     }
 
     try:
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY not set")
         r = None
         for model in models:
             url = _GEMINI_URL.format(model=model)
-            r = requests.post(url, params={"key": api_key}, json=payload, timeout=120)
+            # Key goes in a header, not the query string: exception messages include the URL,
+            # and those get logged.
+            r = requests.post(url, headers={"x-goog-api-key": api_key}, json=payload, timeout=120)
             if r.status_code not in (429, 503):
                 break
             _log.warning("Gemini narrative %d on %s, trying next model", r.status_code, model)
@@ -361,4 +399,5 @@ def generate_claim_narrative(
         ndvi_interpretation=ndvi_interpretation,
         confidence=confidence,
         crop_type=crop_type,
+        verdict=verdict,
     )

@@ -1,11 +1,10 @@
 from google.adk.agents import LlmAgent
-from google.adk.models.lite_llm import LiteLlm
 
-REPORT_MODEL = "vertex_ai/claude-3-5-sonnet@20241022"
+from agents.subagents.claude_models import DEFAULT_REPORT_MODEL, claude_llm
 
 report_agent = LlmAgent(
     name="ReportAgent",
-    model=LiteLlm(model=REPORT_MODEL),
+    model=claude_llm("ADK_REPORT_MODEL", DEFAULT_REPORT_MODEL),
     description="Generates a grounded evidence-pack narrative from computed metrics.",
     instruction="""\
 You are Keryos ReportAgent (writer). You produce structured insurance-grade reports
@@ -17,6 +16,9 @@ GROUNDING RULES — strictly enforced:
 3. Do not speculate about causes (weather, floods) not stated in the inputs.
 4. Every factual claim must be traceable to a specific field in the inputs.
 5. If a metric is unavailable, say so explicitly rather than omitting or estimating.
+6. metrics_result.deterministic_verdict is pre-computed from the crop's emergence window and the
+   historical baseline. Your verdict MUST equal its "code"; explain its reasons, never contradict it.
+   Sowing-window NDVI alone cannot show prevented sowing (sown crops are also low then).
 
 Input state keys available to you:
   analysis_spec:   {analysis_spec}

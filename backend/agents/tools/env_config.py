@@ -5,8 +5,8 @@ import os
 _DESCRIPTIONS: dict[str, str] = {
     "SH_CLIENT_ID": "Sentinel Hub / Copernicus Data Space OAuth client ID",
     "SH_CLIENT_SECRET": "Sentinel Hub / Copernicus Data Space OAuth client secret (keep private)",
-    "ANTHROPIC_VERTEX_PROJECT_ID": "GCP project ID (needed when Vertex AI LLM features are enabled)",
-    "CLOUD_ML_REGION": "Vertex AI region (e.g. us-east5, defaults to us-east5)",
+    "ANTHROPIC_API_KEY": "Claude API key (needed only by the ADK report and verifier agents)",
+    "GEMINI_API_KEY": "Google AI Studio key for the optional Gemini validation and narrative",
 }
 
 

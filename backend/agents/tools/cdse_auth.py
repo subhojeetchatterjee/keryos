@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 import time
 
 import requests
@@ -10,9 +11,17 @@ _log = logging.getLogger(__name__)
 
 _TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
 _CACHE: dict[str, object] = {"token": None, "exp": 0}
+# Serialises refreshes: parallel probe/fetch workers that all find the token expired
+# would otherwise each request a new one.
+_LOCK = threading.Lock()
 
 
 def get_token(max_retries: int = 3) -> str:
+    with _LOCK:
+        return _get_token_locked(max_retries)
+
+
+def _get_token_locked(max_retries: int) -> str:
     from typing import cast
 
     now = int(time.time())
@@ -46,7 +55,7 @@ def get_token(max_retries: int = 3) -> str:
         j = r.json()
         _CACHE["token"] = j["access_token"]
         _CACHE["exp"] = now + int(j.get("expires_in", 600))
-        _log.debug(f"Acquired new Sentinel Hub token (expires in {j.get('expires_in', 600)}s)")
+        _log.debug("Acquired new Sentinel Hub token (expires in %ss)", j.get("expires_in", 600))
         return str(_CACHE["token"])
     except requests.exceptions.Timeout as err:
         raise RuntimeError(

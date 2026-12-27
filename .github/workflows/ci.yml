@@ -67,6 +67,23 @@ jobs:
             agents/tools/sentinelhub_stats.py \
             agents/tools/best_images.py \
             agents/tools/report_bundle.py \
+            agents/tools/crop_profiles.py \
+            agents/tools/claim_verdict.py \
+            agents/tools/aoi_upload.py \
+            agents/tools/batch_runner.py \
+            agents/tools/intake_spec.py \
+            agents/tools/image_score.py \
+            agents/tools/image_validator_llm.py \
+            agents/tools/llm_narrative.py \
+            agents/subagents/claude_models.py \
+            agents/subagents/report_llm.py \
+            agents/subagents/verifier_llm.py \
+            agents/subagents/intake_deterministic.py \
+            agents/subagents/geodata_deterministic.py \
+            agents/subagents/analytics_deterministic.py \
+            agents/agent.py \
+            utils/ui_components.py \
+            utils/academic_content.py \
             utils/messages.py \
             utils/pdf_generator.py \
             streamlit_app.py

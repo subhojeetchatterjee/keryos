@@ -39,6 +39,8 @@ from agents.tools.sentinelhub_process import (
 
 _log = logging.getLogger(__name__)
 
+FULL_FETCH_WORKERS = 4
+
 
 # ── Public helpers ─────────────────────────────────────────────────────────────
 
@@ -252,7 +254,7 @@ def get_best3_truecolor_auto(
     # ── Phase 2: parallel full-res fetch ──────────────────────────────────────
     # Fetch a few extra candidates to compensate for quality rejections
     fetch_n = min(len(probed), max(6, probe_top_n // 2))
-    fetch_workers = min(fetch_n, 4)
+    fetch_workers = min(fetch_n, FULL_FETCH_WORKERS)
     out: list[dict] = []
 
     # LLM validator is intentionally NOT passed into parallel phase —

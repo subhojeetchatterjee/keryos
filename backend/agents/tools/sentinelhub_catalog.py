@@ -31,11 +31,17 @@ def find_candidates_s2l2a(
     }
 
     def _post() -> requests.Response:
-        return requests.post(CATALOG_URL, headers=headers, json=payload, timeout=60)
+        resp = requests.post(CATALOG_URL, headers=headers, json=payload, timeout=60)
+        resp.raise_for_status()  # lets with_retry() retry 429 / 5xx
+        return resp
 
-    r = with_retry(_post)
-    if r.status_code != 200:
-        raise RuntimeError(f"Catalog error {r.status_code}: {r.text}")
+    try:
+        r = with_retry(_post)
+    except requests.exceptions.HTTPError as exc:
+        resp = exc.response
+        status = resp.status_code if resp is not None else "?"
+        text = resp.text if resp is not None else str(exc)
+        raise RuntimeError(f"Catalog error {status}: {text}") from exc
 
     feats: list[dict] = r.json().get("features", [])
     feats.sort(key=lambda f: (f.get("properties") or {}).get("eo:cloud_cover", 9999))

@@ -1,15 +1,33 @@
 """Reusable Streamlit UI render functions, separated from main app logic."""
 
 import base64
+import html
+import io
+from datetime import datetime
 
+import folium
 import streamlit as st
+from streamlit_folium import st_folium
 
 from agents.tools.stats_utils import safe_extract_stats
 from utils.messages import (
+    BATCH_DETAIL,
+    BATCH_DOWNLOAD,
     COMPOSITE_UNAVAILABLE,
+    LOW_COVERAGE_NOTE,
     NDVI_API_ERROR,
     NDVI_NO_PIXELS,
     NDVI_UNAVAILABLE,
+    OVERLAY_UNAVAILABLE,
+    RESULT_MAP_CAPTION,
+    RESULT_MAP_HEADING,
+    TIMESERIES_CAPTION,
+    TIMESERIES_EMPTY,
+    TIMESERIES_HEADING,
+    VERDICT_DISCLAIMER,
+    VERDICT_EXPLAINER,
+    VERDICT_HEADING,
+    VERDICT_THRESHOLDS,
 )
 
 # ── Theme / CSS ────────────────────────────────────────────────────────────────
@@ -435,12 +453,167 @@ def render_system_status(enable_llm: bool = False, enable_narrative: bool = Fals
 
 # ── Results sections ───────────────────────────────────────────────────────────
 
+_VERDICT_COLORS = {
+    "CLAIM_SUPPORTED": "#00d68f",
+    "CLAIM_CONTRADICTED": "#f87171",
+    "INCONCLUSIVE": "#fbbf24",
+}
+
+
+def render_verdict(report: dict) -> None:
+    """Deterministic claim verdict card (emergence window + historical baseline)."""
+    verdict = report.get("verdict")
+    if not verdict:
+        return
+    profile = report.get("crop_profile") or {}
+    color = _VERDICT_COLORS.get(verdict.get("code", ""), "#94a3b8")
+    strength = verdict.get("strength", "n/a")
+    strength_html = (
+        f'<span class="ai-badge" style="margin-left:0.6rem;">{html.escape(strength)} evidence</span>'
+        if strength != "n/a"
+        else ""
+    )
+    reasons_html = "".join(
+        f'<li style="margin:0.15rem 0;">{html.escape(r)}</li>' for r in verdict.get("reasons", [])
+    )
+    st.markdown(f'<p class="k-head">{VERDICT_HEADING}</p>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div style="padding:1rem 1.1rem;border:1px solid {color}55;border-left:4px solid {color};'
+        f'border-radius:8px;background:{color}0d;">'
+        f'<div style="display:flex;align-items:center;">'
+        f'<span style="font-size:1.25rem;font-weight:700;color:{color};">'
+        f"{html.escape(verdict.get('label', ''))}</span>{strength_html}</div>"
+        f'<p style="margin:0.35rem 0 0.5rem;color:#f0f4f8;">{html.escape(verdict.get("claim_signal", ""))}</p>'
+        f'<ul style="margin:0 0 0.5rem 1.1rem;padding:0;font-size:0.82rem;color:#94a3b8;">{reasons_html}</ul>'
+        f'<p style="margin:0;font-size:0.82rem;color:#f0f4f8;"><strong>Recommendation:</strong> '
+        f"{html.escape(verdict.get('recommendation', ''))}</p></div>",
+        unsafe_allow_html=True,
+    )
+    window = verdict.get("emergence_window")
+    if window and profile:
+        st.caption(
+            VERDICT_EXPLAINER.format(
+                crop=profile.get("label", "crop").lower(),
+                start=window[0],
+                end=window[1],
+                offset_from=profile.get("emergence_start_days"),
+                offset_to=profile.get("emergence_end_days"),
+            )
+        )
+    if profile:
+        st.caption(
+            VERDICT_THRESHOLDS.format(
+                crop=profile.get("label", "crop"),
+                hi=profile.get("emerged_ndvi", 0.0),
+                lo=profile.get("not_emerged_ndvi", 0.0),
+            )
+            + " "
+            + VERDICT_DISCLAIMER
+        )
+
+
+def timeseries_rows(report: dict) -> dict[str, list]:
+    """
+    Column-oriented chart data for the sowing + emergence NDVI time series.
+    Keys: Date (datetime), Sowing window, Emergence window, and the flat reference lines.
+    Missing values are None (gaps in the chart).
+    """
+    ts = report.get("ndvi_timeseries") or {}
+    sowing = {r["date"]: r["mean"] for r in ts.get("sowing", [])}
+    emergence = {r["date"]: r["mean"] for r in ts.get("emergence", [])}
+    days = sorted(set(sowing) | set(emergence))
+    if not days:
+        return {}
+    profile = report.get("crop_profile") or {}
+    baseline = report.get("baseline") or {}
+    data: dict[str, list] = {
+        "Date": [datetime.fromisoformat(d) for d in days],
+        "Sowing window": [sowing.get(d) for d in days],
+        "Emergence window": [emergence.get(d) for d in days],
+    }
+    if profile.get("emerged_ndvi") is not None:
+        data["Crop-present threshold"] = [profile["emerged_ndvi"]] * len(days)
+        data["No-crop threshold"] = [profile["not_emerged_ndvi"]] * len(days)
+    if baseline.get("mean") is not None:
+        data["Previous-seasons mean"] = [baseline["mean"]] * len(days)
+    return data
+
+
+def render_result_map(report: dict, aoi_geojson: dict | None) -> None:
+    """Folium map of the AOI with the colour NDVI overlay (toggleable layers)."""
+    overlay = report.get("ndvi_overlay")
+    st.markdown(f'<p class="k-head">{RESULT_MAP_HEADING}</p>', unsafe_allow_html=True)
+    if not overlay:
+        st.info(OVERLAY_UNAVAILABLE)
+        return
+    bounds = overlay["bounds"]
+    m = folium.Map(tiles=None, control_scale=True)
+    folium.TileLayer("OpenStreetMap", name="Map").add_to(m)
+    folium.TileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri World Imagery",
+        name="Satellite basemap",
+    ).add_to(m)
+    folium.raster_layers.ImageOverlay(
+        image=f"data:image/png;base64,{overlay['png_b64']}",
+        bounds=bounds,
+        name="NDVI",
+        opacity=0.85,
+    ).add_to(m)
+    if aoi_geojson:
+        folium.GeoJson(
+            aoi_geojson,
+            name="Field boundary",
+            style_function=lambda _f: {"color": "#38bdf8", "weight": 2, "fillOpacity": 0},
+        ).add_to(m)
+    folium.LayerControl(collapsed=False).add_to(m)
+    m.fit_bounds(bounds)
+    st_folium(
+        m, key=f"result_map_{report.get('generated_at', '')}", height=420, width=725, returned_objects=[]
+    )
+    st.caption(RESULT_MAP_CAPTION.format(label=overlay.get("label", "NDVI")))
+
+
+def render_batch_results(rows: list[dict], csv_text: str) -> None:
+    """Summary table, CSV download and a per-claim verdict expander for a finished batch."""
+    from agents.tools.batch_runner import CSV_COLUMNS
+
+    # Empty cells as None (not "") so numeric columns serialise cleanly to Arrow.
+    table = {
+        col: [None if r.get(col) in ("", None) else r.get(col) for r in rows]
+        for col in CSV_COLUMNS
+        if any(r.get(col) not in ("", None) for r in rows)
+    }
+    st.dataframe(table, use_container_width=True, hide_index=True)
+    st.download_button(BATCH_DOWNLOAD, data=csv_text, file_name="keryos_batch_summary.csv", mime="text/csv")
+    for row in rows:
+        report = row.get("report")
+        label = (report or {}).get("verdict", {}).get("label") or row.get("verdict", "")
+        with st.expander(BATCH_DETAIL.format(claim_id=row.get("claim_id", ""), verdict=label)):
+            if report:
+                render_verdict(report)
+                render_ndvi_timeseries(report)
+            else:
+                st.error(row.get("error", ""))
+
+
+def render_ndvi_timeseries(report: dict) -> None:
+    """Line chart of daily NDVI across the sowing and emergence windows."""
+    st.markdown(f'<p class="k-head">{TIMESERIES_HEADING}</p>', unsafe_allow_html=True)
+    data = timeseries_rows(report)
+    if not data:
+        st.info(TIMESERIES_EMPTY)
+        return
+    y_cols = [k for k in data if k != "Date"]
+    st.line_chart(data, x="Date", y=y_cols, height=280)
+    st.caption(TIMESERIES_CAPTION)
+
 
 def render_best_scene(report: dict) -> None:
     col1, col2 = st.columns([3, 2])
     with col1:
         st.markdown('<p class="k-head">Best Scene</p>', unsafe_allow_html=True)
-        img_data = base64.b64decode(report["best_image"]["png_b64"])
+        img_data = io.BytesIO(base64.b64decode(report["best_image"]["png_b64"]))
         st.image(
             img_data,
             caption=f"True Colour RGB · {report['best_date']} · © Copernicus Sentinel-2",
@@ -474,7 +647,7 @@ def render_best_scene(report: dict) -> None:
                     f"{conf:.0%}</strong></span>"
                     + (
                         f'<p style="margin:0.45rem 0 0;font-size:0.78rem;color:#94a3b8;'
-                        f'line-height:1.5;font-style:italic;">{observed}</p>'
+                        f'line-height:1.5;font-style:italic;">{html.escape(observed)}</p>'
                         if observed
                         else ""
                     )
@@ -625,6 +798,8 @@ def render_ndvi_section(report: dict) -> None:
 """,
             unsafe_allow_html=True,
         )
+        if pooled.get("low_coverage"):
+            st.info(LOW_COVERAGE_NOTE)
     else:
         st.warning(COMPOSITE_UNAVAILABLE)
 
@@ -686,7 +861,7 @@ def render_alternatives(report: dict) -> None:
         for idx, alt in enumerate(alts, 1):
             col1, col2 = st.columns([3, 2])
             with col1:
-                alt_img = base64.b64decode(alt["png_b64"])
+                alt_img = io.BytesIO(base64.b64decode(alt["png_b64"]))
                 st.image(
                     alt_img,
                     caption=f"Scene {idx} · {alt['date']} · © Copernicus Sentinel-2",
@@ -918,9 +1093,14 @@ generate a professional assessment. Both require a GEMINI_API_KEY
 from Google AI Studio and are disabled by default.
 
 **What does Composite Mean NDVI mean?**
-A weighted average of NDVI across all valid satellite passes in your date window,
-pooling thousands of pixels. More reliable than a single-date snapshot because
-individual scenes may be partially clouded.
+A weighted average of NDVI across the clear satellite passes in your date window
+(days with at least 30 % cloud-free pixels), weighted by valid pixels. More reliable
+than a single-date snapshot because individual scenes may be partially clouded.
+
+**Why is the verdict based on a later date range than the one I entered?**
+A crop sown on time still shows low NDVI during the sowing window. The verdict
+therefore looks at the crop's emergence window (for paddy, 30–75 days after your
+sowing window ends) and compares it with the same weeks in previous seasons.
 
 **Why is Pooled Std Dev more useful than per-date Std Dev?**
 Each daily scene may have very few clear pixels (sampleCount = 1) after cloud
@@ -1306,10 +1486,10 @@ def render_visual_pipeline() -> None:
             "steps": [
                 "Statistics API: per-day NDVI (best date)",
                 "Statistics API: range NDVI (full window, P1D intervals)",
-                "Cloud mask: SCL classes 8, 9, 10 excluded",
+                "Cloud mask: SCL classes 1, 3, 8, 9, 10 excluded",
                 "Percentiles: P10, P25, P50, P75, P90",
             ],
-            "params": "resx=20 m · resy=20 m · evalscript NDVI_SCL_MASK",
+            "params": "20 m sampling (in degrees; coarser only for AOIs > ~48 km across) · evalscript NDVI_SCL_MASK",
         },
         {
             "num": "06",
@@ -1318,10 +1498,10 @@ def render_visual_pipeline() -> None:
             "steps": [
                 "Weighted mean: Σ(mᵢ·nᵢ) / Σnᵢ",
                 "Pooled variance: Σ((σᵢ²+mᵢ²)·nᵢ)/Σnᵢ − μ²",
-                "Skip NaN or zero-count intervals",
-                "Record passes count + total pixels",
+                "Skip NaN or zero-valid intervals",
+                "Pass = interval with ≥ 30 % clear pixels",
             ],
-            "params": "weight = sampleCount per interval",
+            "params": "weight = sampleCount − noDataCount per interval",
         },
         {
             "num": "07",
@@ -1330,8 +1510,8 @@ def render_visual_pipeline() -> None:
             "steps": [
                 "NDVI health class (≥ 0.40 / 0.20–0.39 / < 0.20)",
                 "Confidence score (cloud 55% + temporal 35% + AI 10%)",
-                "Claim signal + recommendation generation",
-                "AOI metadata (area, centroid, hash)",
+                "Emergence-window NDVI vs 3-season baseline",
+                "Verdict: supported / contradicted / inconclusive",
             ],
             "params": "thresholds: 0.40 healthy · 0.20 moderate",
         },
